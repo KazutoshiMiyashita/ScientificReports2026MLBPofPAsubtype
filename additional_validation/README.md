@@ -1,0 +1,133 @@
+# Additional validation
+
+Added in November 2026 (J. Nagase) using only the public data in `data/inputs/` and the preprocessing, hyperparameters and importance measures of `PA_differentiation_analysis_refactored.ipynb`. This analysis is **not part of the peer-reviewed paper**.
+
+The paper evaluates the models on one random train/test split (`random_state=42`). Here the same models are re-evaluated on 100 random splits, and the category contribution $W_c$ is compared with a second category measure (Shapley values of ROC-AUC).
+
+## Files
+
+| File | Contents |
+|---|---|
+| `validate.py` | All experiments (see the docstring). `python validate.py <experiment>`; results go to `results/` |
+| `results/reproduce.json` | The original split: performance, $W_c$ and the 196 importances of each model |
+| `results/repeated.json`, `repeated_{paper,fixed}_raw.csv` | 100 random splits (seeds 0–99, 75/25, not stratified). `paper`: preprocessing as in the notebook; `fixed`: imputation and scaling fitted on the training split only |
+| `results/null_reproduce.json`, `null_repeated.json` | Permutation null for $W_c$ (category labels of sizes 23/47/37/89 reassigned at random, 20,000 times), using the importances of the original split or their mean over the 100 splits |
+| `results/shapley.json`, `shapley_{paper,fixed}_raw.csv` | Random forests on all 15 unions of the categories (hyperparameters of the all-feature random forest), 100 splits; category Shapley values and pairwise interaction indices of ROC-AUC |
+| `results/catrf.json`, `catrf_raw.csv` | The 8 category-wise random forests of the paper with the paper's per-set hyperparameters, 100 splits |
+
+## Results
+
+### 1. Reproduction of the original split
+
+| Model | ROC-AUC (paper) | Accuracy (paper) | $W_A, W_B, W_C, W_D$ | (paper) |
+|---|---|---|---|---|
+| LR (Lasso) | 0.920 (0.920) | 0.797 (0.797) | 0.611, 0.311, 0.025, 0.053 | 0.611, 0.311, 0.025, 0.053 |
+| SVM | 0.932 (0.932) | 0.870 (0.870) | 0.207, 0.448, 0.000, 0.345 | 0.207, 0.448, 0.000, 0.345 |
+| Random forest | 0.972 (0.972) | 0.913 (0.913) | 0.247, 0.473, 0.073, 0.208 | 0.247, 0.473, 0.073, 0.208 |
+| GBDT (LightGBM) | 0.929 (0.929) | 0.884 (0.884) | 0.148, 0.397, 0.097, 0.358 | 0.148, 0.397, 0.097, 0.358 |
+| MLP | 0.926 (0.926) | 0.884 (0.884) | 0.146, 0.274, 0.180, 0.401 | 0.146, 0.274, 0.180, 0.401 |
+
+All values match the paper. The category-wise random forests with the per-set hyperparameters also match on the original split (A 0.917, B 0.943, C 0.645, D 0.855, A∪B 0.960, A∪C 0.813, A∪D 0.907, all 0.972).
+
+### 2. Performance over 100 splits
+
+| Model | ROC-AUC mean [2.5%, 97.5%] | Original split | Accuracy mean | Sensitivity mean | Specificity mean |
+|---|---|---|---|---|---|
+| LR (Lasso) | 0.880 [0.803, 0.942] | 0.920 | 0.797 | 0.497 | 0.923 |
+| SVM | 0.863 [0.779, 0.942] | 0.932 | 0.795 | 0.375 | 0.968 |
+| Random forest | 0.882 [0.807, 0.966] | 0.972 | 0.829 | 0.580 | 0.935 |
+| GBDT (LightGBM) | 0.860 [0.776, 0.945] | 0.929 | 0.818 | 0.602 | 0.911 |
+| MLP | 0.845 [0.750, 0.927] | 0.926 | 0.802 | 0.643 | 0.870 |
+
+- The original split (`random_state=42`) is one of the 100 splits. It gives higher ROC-AUC than the mean for all five models; its rank among the 100 splits is LR 17, SVM 6, RF 2, GBDT 7, MLP 4 (1 = highest).
+- Model with the highest ROC-AUC per split: LR 30, SVM 11, RF 41, GBDT 11, MLP 7 (out of 100).
+
+### 3. Category contributions $W_c$ over 100 splits
+
+| Model | Mean $W_A, W_B, W_C, W_D$ | B ranked 1st | B in top 2 | C ranked last |
+|---|---|---|---|---|
+| LR (Lasso) | 0.498, 0.367, 0.030, 0.105 | 26% | 99% | 86% |
+| SVM | 0.256, 0.287, 0.103, 0.354 | 18% | 66% | 74% |
+| Random forest | 0.227, 0.448, 0.067, 0.258 | 94% | 99% | 100% |
+| GBDT (LightGBM) | 0.208, 0.325, 0.129, 0.337 | 47% | 82% | 79% |
+| MLP | 0.136, 0.247, 0.188, 0.429 | 1% | 89% | 17% |
+
+### 4. Rank stability across splits
+
+Kendall's coefficient of concordance $W$ of the rankings over the 100 splits (1 = identical ranking every time).
+
+| Model | Categories (4) | Individual features (196) | Same top category | Same top feature |
+|---|---|---|---|---|
+| LR (Lasso) | 0.87 | 0.54 | 74% (A) | 44% (tumor size) |
+| SVM | 0.48 | 0.24 | 64% (D) | 11% (tumor size) |
+| Random forest | 0.88 | 0.39 | 94% (B) | 92% (CCT90-PAC) |
+| GBDT (LightGBM) | 0.58 | 0.21 | 49% (D) | 34% (CCT90-PAC) |
+| MLP | 0.89 | 0.11 | 99% (D) | 13% (tumor size) |
+
+The individual-feature $W$ also includes the reshuffling of features with near-zero importance.
+
+### 5. Is $W_c$ just counting features?
+
+$d = \tfrac12\sum_c |W_c - q_c|$ with $q_c$ the share of features in category $c$, compared with random category assignments of the same sizes.
+
+| Model | $d$ (original split) | p | $d$ (mean over 100 splits) | p | non-zero importances (mean) |
+|---|---|---|---|---|---|
+| LR (Lasso) | 0.565 | 0.046 | 0.508 | 0.004 | 73 |
+| SVM | 0.298 | 0.188 | 0.186 | <0.001 | 196 |
+| Random forest | 0.362 | 0.002 | 0.318 | 0.003 | 196 |
+| GBDT (LightGBM) | 0.188 | 0.090 | 0.176 | <0.001 | 195 |
+| MLP | 0.063 | 0.217 | 0.026 | 0.116 | 196 |
+
+### 6. Category-wise random forests over 100 splits
+
+| Feature set | ROC-AUC mean, common hyperparameters [2.5%, 97.5%] | ROC-AUC mean, paper's per-set hyperparameters |
+|---|---|---|
+| A | 0.876 [0.778, 0.948] | 0.871 |
+| B | 0.823 [0.717, 0.941] | 0.828 |
+| C | 0.588 [0.447, 0.729] | 0.574 |
+| D | 0.774 [0.661, 0.869] | 0.759 |
+| A∪B | 0.884 [0.787, 0.962] | 0.880 |
+| A∪C | 0.876 [0.778, 0.941] | 0.848 |
+| A∪D | 0.866 [0.763, 0.942] | 0.856 |
+| All | 0.882 [0.807, 0.966] | 0.882 |
+
+- With the paper's hyperparameters, B alone beats A alone in 16% of the splits, and A∪C is below A in 73% (the A∪C forest has only 10 trees). With common hyperparameters, A∪C is below A in 46%.
+
+### 7. Category Shapley values of ROC-AUC (random forest)
+
+$v(S)$ = ROC-AUC of a random forest trained on the categories in $S$ ($v(\emptyset)=0.5$); $\phi_c = \sum_{S \not\ni c} \frac{|S|!(3-|S|)!}{4!}\{v(S\cup\{c\}) - v(S)\}$, computed per split and averaged.
+
+| Category | Shapley value [2.5%, 97.5%] |
+|---|---|
+| A | 0.155 [0.103, 0.198] |
+| B | 0.120 [0.048, 0.201] |
+| C | 0.023 [-0.018, 0.066] |
+| D | 0.085 [0.031, 0.126] |
+
+Pairwise interaction indices: A–B -0.174, A–C -0.030, A–D -0.137, B–C -0.025, B–D -0.107, C–D -0.032. The negative A–B, A–D and B–D interactions mean that these categories carry overlapping information.
+
+$W_c$ (what the all-feature model uses) ranks B first for the random forest, while the Shapley value (how much a category adds to the prediction) ranks A first. With overlapping information the two measures answer different questions.
+
+### 8. Preprocessing
+
+Fitting the imputation and the scaler on the training split only (`fixed`) gives nearly the same results: random-forest ROC-AUC mean 0.887 (paper preprocessing 0.882), B ranked 1st for the random forest in 92%, Shapley values A 0.152, B 0.122, C 0.023, D 0.090.
+
+## Limitations
+
+- The hyperparameters are those tuned on the training part of the original split and are kept fixed (no nested cross-validation).
+- The 100 splits overlap, so the 2.5–97.5% ranges describe the variation over splits, not confidence intervals.
+- Single centre; no external validation.
+
+## Reproducing
+
+```bash
+pip install -r ../requirements.txt   # Python 3.11
+python validate.py reproduce
+python validate.py repeated --R 100
+python validate.py null --src reproduce
+python validate.py null --src repeated
+python validate.py shapley --R 100
+python validate.py catrf --R 100
+```
+
+On an 8-core laptop `repeated` takes about 4 minutes and `shapley` about 5 minutes.
