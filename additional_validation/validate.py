@@ -28,6 +28,9 @@ Experiments
                 into category Shapley values and pairwise Shapley interaction indices.
     catrf       Category-wise RF (the 8 feature sets of the paper) with the paper's per-set
                 hyperparameters, over R splits.
+    challenge   With / without the challenge tests (category B) on every base set, and the role of
+                tumor size (the only CT feature, in category A): paired differences of RF ROC-AUC over the
+                same R splits, with the corrected resampled t-test (Nadeau & Bengio, 2003).
 
 Usage (Python 3.11, scikit-learn 1.5.0, LightGBM 4.4.0 -- the versions used in the paper):
     pip install -r requirements.txt
@@ -36,6 +39,7 @@ Usage (Python 3.11, scikit-learn 1.5.0, LightGBM 4.4.0 -- the versions used in t
     python validate.py null --src repeated
     python validate.py shapley --R 100
     python validate.py catrf --R 100
+    python validate.py challenge --R 100
 Options: --data <csv> (default: ../data/inputs/PA-differentiation-analysis_InputData.csv),
          --out <dir> (default: ./results), --jobs <n>.
 """
@@ -130,8 +134,18 @@ def _age_group(age, q):
     return np.where(age < q[0], 0, np.where(age < q[1], 1, np.where(age < q[2], 2, 3)))
 
 
+_IMPUTED = {}
+
+
 def impute_paper(df):
-    """Notebook PreProcess: age-quartile x sex group means, computed on all cases before splitting."""
+    """Notebook PreProcess: age-quartile x sex group means, computed on all cases before splitting (cached)."""
+    if id(df) in _IMPUTED:
+        return _IMPUTED[id(df)]
+    _IMPUTED[id(df)] = out = _impute_paper(df)
+    return out
+
+
+def _impute_paper(df):
     X = df.copy()
     q = X['age'].describe()[['25%', '50%', '75%']].values
     key = pd.Series(_age_group(X['age'].values, q), index=X.index).astype(str) + '_' + X['sex'].astype(str)
@@ -379,6 +393,60 @@ def exp_catrf(df, feats, target, cat, args):
     return summ
 
 
+def corrected_ttest(d, n_train=205, n_test=69):
+    """Corrected resampled t-test (Nadeau & Bengio, 2003) for paired differences over overlapping random splits."""
+    from scipy.stats import t as tdist
+    d = np.asarray(d, float)
+    J = len(d)
+    var = d.var(ddof=1)
+    if var == 0:
+        return float('nan'), float('nan')
+    tt = d.mean() / np.sqrt((1 / J + n_test / n_train) * var)
+    return float(tt), float(2 * tdist.sf(abs(tt), J - 1))
+
+
+def exp_challenge(df, feats, target, cat, args):
+    """With / without the challenge tests (category B), and the role of tumor size (category A, from CT).
+    Random forests with the all-feature hyperparameters on: all 15 unions of the categories, tumor size alone (T),
+    A without tumor size (A'), and unions with A' or T. Paired differences over the same R splits."""
+    fa = np.array(feats)
+    by_cat = {c: list(fa[cat == c]) for c in CATS}
+    T = ['tumor size']
+    A_ = [f for f in by_cat['A'] if f not in T]
+    sets = {''.join(s): sum((by_cat[c] for c in s), []) for k in range(1, 5) for s in itertools.combinations(CATS, k)}
+    sets.update({'T': T, "A'": A_, "A'B": A_ + by_cat['B'], "A'CD": A_ + by_cat['C'] + by_cat['D'],
+                 "A'BCD": A_ + by_cat['B'] + by_cat['C'] + by_cat['D'], 'BT': by_cat['B'] + T})
+
+    def run(seed):
+        v = {}
+        for k, cols in sets.items():
+            Xtr, Xte, ytr, yte = prepare(df, feats, target, seed, 'paper', cols)
+            mdl = make_model('RF').fit(Xtr, ytr)
+            v[k] = roc_auc_score(yte, mdl.predict_proba(Xte)[:, 1])
+        return seed, v
+
+    runs = dict(Parallel(n_jobs=args.jobs)(delayed(run)(s) for s in range(args.R)))
+    auc = {k: np.array([runs[s][k] for s in sorted(runs)]) for k in sets}
+    comps = {  # (without, with)
+        'B|A': ('A', 'AB'), 'B|C': ('C', 'BC'), 'B|D': ('D', 'BD'), 'B|AC': ('AC', 'ABC'), 'B|AD': ('AD', 'ABD'),
+        'B|CD': ('CD', 'BCD'), 'B|ACD': ('ACD', 'ABCD'), "B|A'": ("A'", "A'B"), "B|A'CD": ("A'CD", "A'BCD"),
+        'B|T': ('T', 'BT'), "T|A'": ("A'", 'A'), "T|A'BCD": ("A'BCD", 'ABCD'), 'T|B': ('B', 'BT'),
+        'A|B': ('B', 'AB'), 'C|A': ('A', 'AC'), 'C|AB': ('AB', 'ABC'), 'D|AB': ('AB', 'ABD'),
+    }
+    out = {'auc_mean': {k: float(x.mean()) for k, x in auc.items()},
+           'auc_lo': {k: float(np.percentile(x, 2.5)) for k, x in auc.items()},
+           'auc_hi': {k: float(np.percentile(x, 97.5)) for k, x in auc.items()},
+           'n_features': {k: len(c) for k, c in sets.items()}, 'diff': {}}
+    for name, (w0, w1) in comps.items():
+        d = auc[w1] - auc[w0]
+        tt, p = corrected_ttest(d)
+        out['diff'][name] = {'without': w0, 'with': w1, 'mean': float(d.mean()), 'lo': float(np.percentile(d, 2.5)),
+                             'hi': float(np.percentile(d, 97.5)), 'P_gain': float((d > 0).mean()), 't': tt, 'p': p}
+    pd.DataFrame([{'seed': s, 'set': k, 'auc': runs[s][k]} for s in runs for k in sets]).to_csv(
+        OUT / 'challenge_raw.csv', index=False)
+    return out
+
+
 def _json_default(o):
     if isinstance(o, (np.floating, np.integer)):
         return o.item()
@@ -390,7 +458,7 @@ def _json_default(o):
 def main():
     global OUT
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('exp', choices=['reproduce', 'repeated', 'null', 'shapley', 'catrf'])
+    ap.add_argument('exp', choices=['reproduce', 'repeated', 'null', 'shapley', 'catrf', 'challenge'])
     ap.add_argument('--data', default=str(DEFAULT_DATA))
     ap.add_argument('--out', default=str(HERE / 'results'))
     ap.add_argument('--R', type=int, default=100)
