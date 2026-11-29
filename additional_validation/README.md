@@ -15,6 +15,7 @@ The paper evaluates the models on one random train/test split (`random_state=42`
 | `results/shapley.json`, `shapley_{paper,fixed}_raw.csv` | Random forests on all 15 unions of the categories (hyperparameters of the all-feature random forest), 100 splits; category Shapley values and pairwise interaction indices of ROC-AUC |
 | `results/catrf.json`, `catrf_raw.csv` | The 8 category-wise random forests of the paper with the paper's per-set hyperparameters, 100 splits |
 | `results/challenge.json`, `challenge_raw.csv` | With / without the challenge tests (category B) on every base set, and the role of tumor size; paired differences over the same 100 splits |
+| `results/tumor.json`, `tumor_raw.csv` | Tumor size versus the challenge tests: the five models without tumor size, and Shapley values over five groups (A without tumor size, tumor size, B, C, D) |
 
 ## Results
 
@@ -127,7 +128,35 @@ Random forests with the all-feature hyperparameters; paired differences of ROC-A
 
 B alone: 0.823. Adding B helps when category A is absent, but not when A is present, even after removing tumor size from A. Tumor size itself: A' 0.836 vs A 0.876 (p = 0.019); B 0.823 vs B + tumor size 0.867 (p = 0.002).
 
-### 9. Preprocessing
+### 9. Tumor size versus the challenge tests
+
+Tumor size is a single feature of category A (100 of 274 patients have 0: 96 of 195 bPA and 4 of 79 uPA). The challenge tests are 47 features measured during hospitalization; 49% of patients have at least one missing value among them, imputed with age-quartile x sex group means.
+
+**The five models without tumor size** (same 100 splits as section 2; p from the corrected resampled t-test):
+
+| Model | ROC-AUC with / without tumor size | Difference [2.5%, 97.5%] | p | Share of tumor size in the importances | B ranked 1st (with → without) |
+|---|---|---|---|---|---|
+| LR (Lasso) | 0.880 / 0.847 | -0.032 [-0.077, +0.027] | 0.064 | 0.223 | 26% → 74% |
+| SVM | 0.863 / 0.857 | -0.007 [-0.022, +0.008] | 0.163 | 0.051 | 18% → 28% |
+| Random forest | 0.882 / 0.863 | -0.019 [-0.049, +0.016] | 0.094 | 0.081 | 94% → 94% |
+| GBDT (LightGBM) | 0.860 / 0.845 | -0.015 [-0.060, +0.036] | 0.332 | 0.061 | 47% → 38% |
+| MLP | 0.845 / 0.812 | -0.033 [-0.117, +0.035] | 0.143 | 0.013 | 1% → 1% |
+
+**Random-forest Shapley values over five groups** (A' = category A without tumor size, T = tumor size):
+
+| Group | Features | Shapley value [2.5%, 97.5%] |
+|---|---|---|
+| A' | 22 | 0.107 [0.060, 0.150] |
+| T | 1 | 0.085 [0.039, 0.119] |
+| B | 47 | 0.103 [0.035, 0.174] |
+| C | 37 | 0.019 [-0.017, 0.056] |
+| D | 89 | 0.068 [0.016, 0.107] |
+
+Pairwise interactions: A'-T -0.078, A'-B -0.124, A'-C -0.023, A'-D -0.093, T-B -0.081, T-C -0.017, T-D -0.076, B-C -0.020, B-D -0.081, C-D -0.027.
+
+Adding tumor size raises the mean ROC-AUC on all 15 base sets (e.g. A' +0.040 (p = 0.019), B +0.044 (p = 0.003), A'+B+C+D +0.019 (p = 0.094)); adding the 47 challenge-test features to all other features gives +0.017 (p = 0.438).
+
+### 10. Preprocessing
 
 Fitting the imputation and the scaler on the training split only (`fixed`) gives nearly the same results: random-forest ROC-AUC mean 0.887 (paper preprocessing 0.882), B ranked 1st for the random forest in 92%, Shapley values A 0.152, B 0.122, C 0.023, D 0.090.
 
@@ -148,6 +177,7 @@ python validate.py null --src repeated
 python validate.py shapley --R 100
 python validate.py catrf --R 100
 python validate.py challenge --R 100
+python validate.py tumor --R 100
 ```
 
 On an 8-core laptop `repeated` takes about 4 minutes and `shapley` about 5 minutes.

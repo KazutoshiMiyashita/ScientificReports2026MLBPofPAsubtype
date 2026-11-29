@@ -31,6 +31,9 @@ Experiments
     challenge   With / without the challenge tests (category B) on every base set, and the role of
                 tumor size (the only CT feature, in category A): paired differences of RF ROC-AUC over the
                 same R splits, with the corrected resampled t-test (Nadeau & Bengio, 2003).
+    tumor       Tumor size versus the challenge tests: the five models without tumor size (paired with
+                `repeated`), and random-forest Shapley values over five groups A' (A without tumor size),
+                T (tumor size), B, C, D (all 31 unions).
 
 Usage (Python 3.11, scikit-learn 1.5.0, LightGBM 4.4.0 -- the versions used in the paper):
     pip install -r requirements.txt
@@ -40,6 +43,7 @@ Usage (Python 3.11, scikit-learn 1.5.0, LightGBM 4.4.0 -- the versions used in t
     python validate.py shapley --R 100
     python validate.py catrf --R 100
     python validate.py challenge --R 100
+    python validate.py tumor --R 100
 Options: --data <csv> (default: ../data/inputs/PA-differentiation-analysis_InputData.csv),
          --out <dir> (default: ./results), --jobs <n>.
 """
@@ -447,6 +451,102 @@ def exp_challenge(df, feats, target, cat, args):
     return out
 
 
+def exp_tumor(df, feats, target, cat, args):
+    """Tumor size (the only CT feature; category A) versus the challenge tests (category B).
+    (1) The five models without tumor size over the same R splits as `repeated` (paper pipeline): ROC-AUC
+        (paired with results/repeated_paper_raw.csv) and the category contributions with tumor size removed.
+    (2) Random forests (all-feature hyperparameters) on all 31 unions of five groups -- A' (A without tumor size),
+        T (tumor size), B, C, D -- and their Shapley values / pairwise interactions."""
+    fa = np.array(feats)
+    keep = fa != 'tumor size'
+    feats_nt, cat_nt = list(fa[keep]), cat[keep]
+
+    def split_nt(seed):
+        Xtr, Xte, ytr, yte = prepare(df, feats, target, seed, 'paper', feats_nt)
+        res = {}
+        for m in MODELS:
+            mdl = make_model(m).fit(Xtr, ytr)
+            w = importance(m, mdl, Xte, yte, args.nrep)
+            res[m] = {'auc': roc_auc_score(yte, mdl.predict_proba(Xte)[:, 1]), 'Wc': cat_sum(w, cat_nt).tolist()}
+        return seed, res
+
+    runs = dict(Parallel(n_jobs=args.jobs)(delayed(split_nt)(s) for s in range(args.R)))
+    full = pd.read_csv(OUT / 'repeated_paper_raw.csv')
+    rep = json.loads((OUT / 'repeated.json').read_text())['paper']
+    models = {}
+    for m in MODELS:
+        a_nt = np.array([runs[s][m]['auc'] for s in sorted(runs)])
+        a_full = full[full.model == m].sort_values('seed')['auc'].values[:len(a_nt)]
+        d = a_nt - a_full
+        tt, p = corrected_ttest(d)
+        Wc = np.array([runs[s][m]['Wc'] for s in sorted(runs)])
+        rk = np.array([rankdata(-x) for x in Wc])
+        models[m] = {'auc_full': float(a_full.mean()), 'auc_no_tumor': float(a_nt.mean()), 'diff_mean': float(d.mean()),
+                     'diff_lo': float(np.percentile(d, 2.5)), 'diff_hi': float(np.percentile(d, 97.5)), 't': tt, 'p': p,
+                     'Wc_no_tumor_mean': Wc.mean(0).tolist(), 'P_B_1st_no_tumor': float((rk[:, 1] == 1).mean()),
+                     'w_tumor_full_mean': float(rep[m]['w_mean']['tumor size']),
+                     'Wc_full_mean': rep[m]['Wc_mean'], 'P_B_1st_full': rep[m]['P_B_1st']}
+
+    groups = {"A'": [f for f in feats if cat_of_name(f, feats, cat) == 'A' and f != 'tumor size'], 'T': ['tumor size'],
+              'B': list(fa[cat == 'B']), 'C': list(fa[cat == 'C']), 'D': list(fa[cat == 'D'])}
+    G = list(groups)
+    subsets = [tuple(s) for k in range(1, 6) for s in itertools.combinations(G, k)]
+
+    def run_g(seed):
+        v = {}
+        for s in subsets:
+            Xtr, Xte, ytr, yte = prepare(df, feats, target, seed, 'paper', sum((groups[g] for g in s), []))
+            v[s] = roc_auc_score(yte, make_model('RF').fit(Xtr, ytr).predict_proba(Xte)[:, 1])
+        return seed, v
+
+    gr = dict(Parallel(n_jobs=args.jobs)(delayed(run_g)(s) for s in range(args.R)))
+    n = len(G)
+    phis, inters = [], []
+    for s in sorted(gr):
+        v = {frozenset(k): x for k, x in gr[s].items()}
+        v[frozenset()] = 0.5
+        phi = {g: sum(math.factorial(k) * math.factorial(n - k - 1) / math.factorial(n)
+                      * (v[frozenset(S) | {g}] - v[frozenset(S)])
+                      for k in range(n) for S in itertools.combinations([x for x in G if x != g], k)) for g in G}
+        inter = {}
+        for i, j in itertools.combinations(G, 2):
+            oth = [x for x in G if x not in (i, j)]
+            inter[f'{i}-{j}'] = sum(math.factorial(k) * math.factorial(n - k - 2) / math.factorial(n - 1)
+                                    * (v[frozenset(S) | {i, j}] - v[frozenset(S) | {i}] - v[frozenset(S) | {j}] + v[frozenset(S)])
+                                    for k in range(n - 1) for S in itertools.combinations(oth, k))
+        phis.append(phi)
+        inters.append(inter)
+    key = lambda s: '+'.join(s)  # noqa: E731
+    auc = {key(s): np.array([gr[x][s] for x in sorted(gr)]) for s in subsets}
+    add_t = {}
+    for s in subsets:
+        if 'T' in s:
+            continue
+        w0, w1 = key(s), key(tuple(g for g in G if g in s or g == 'T'))
+        d = auc[w1] - auc[w0]
+        tt, p = corrected_ttest(d)
+        add_t[w0] = {'without': w0, 'with': w1, 'mean': float(d.mean()), 'lo': float(np.percentile(d, 2.5)),
+                     'hi': float(np.percentile(d, 97.5)), 'P_gain': float((d > 0).mean()), 't': tt, 'p': p}
+    pd.DataFrame([{'seed': x, 'set': key(s), 'auc': gr[x][s]} for x in gr for s in subsets]).to_csv(
+        OUT / 'tumor_raw.csv', index=False)
+    return {'models_without_tumor': models,
+            'groups': {g: len(c) for g, c in groups.items()},
+            'auc_mean': {k: float(x.mean()) for k, x in auc.items()},
+            'auc_lo': {k: float(np.percentile(x, 2.5)) for k, x in auc.items()},
+            'auc_hi': {k: float(np.percentile(x, 97.5)) for k, x in auc.items()},
+            'shapley_mean': {g: float(np.mean([p[g] for p in phis])) for g in G},
+            'shapley_lo': {g: float(np.percentile([p[g] for p in phis], 2.5)) for g in G},
+            'shapley_hi': {g: float(np.percentile([p[g] for p in phis], 97.5)) for g in G},
+            'interaction_mean': {k: float(np.mean([x[k] for x in inters])) for k in inters[0]},
+            'interaction_lo': {k: float(np.percentile([x[k] for x in inters], 2.5)) for k in inters[0]},
+            'interaction_hi': {k: float(np.percentile([x[k] for x in inters], 97.5)) for k in inters[0]},
+            'add_tumor': add_t}
+
+
+def cat_of_name(f, feats, cat):
+    return cat[feats.index(f)]
+
+
 def _json_default(o):
     if isinstance(o, (np.floating, np.integer)):
         return o.item()
@@ -458,7 +558,7 @@ def _json_default(o):
 def main():
     global OUT
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('exp', choices=['reproduce', 'repeated', 'null', 'shapley', 'catrf', 'challenge'])
+    ap.add_argument('exp', choices=['reproduce', 'repeated', 'null', 'shapley', 'catrf', 'challenge', 'tumor'])
     ap.add_argument('--data', default=str(DEFAULT_DATA))
     ap.add_argument('--out', default=str(HERE / 'results'))
     ap.add_argument('--R', type=int, default=100)
