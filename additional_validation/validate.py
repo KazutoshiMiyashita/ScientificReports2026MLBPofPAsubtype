@@ -34,6 +34,11 @@ Experiments
     tumor       Tumor size versus the challenge tests: the five models without tumor size (paired with
                 `repeated`), and random-forest Shapley values over five groups A' (A without tumor size),
                 T (tumor size), B, C, D (all 31 unions).
+    missing     Does the group-mean imputation of the challenge tests (category B; 14.8% of the cells missing)
+                under-value B? Random forests on A, B and A+B with B (a) imputed as in the notebook,
+                (b) left missing (native missing-value support of scikit-learn >= 1.4 and of LightGBM),
+                (c) imputed plus missing indicators, and (d) on the 140 cases with no missing B value; and the
+                ROC-AUC of the all-case forests on the test cases with and without a missing B value.
 
 Usage (Python 3.11, scikit-learn 1.5.0, LightGBM 4.4.0 -- the versions used in the paper):
     pip install -r requirements.txt
@@ -44,6 +49,7 @@ Usage (Python 3.11, scikit-learn 1.5.0, LightGBM 4.4.0 -- the versions used in t
     python validate.py catrf --R 100
     python validate.py challenge --R 100
     python validate.py tumor --R 100
+    python validate.py missing --R 100
 Options: --data <csv> (default: ../data/inputs/PA-differentiation-analysis_InputData.csv),
          --out <dir> (default: ./results), --jobs <n>.
 """
@@ -543,6 +549,84 @@ def exp_tumor(df, feats, target, cat, args):
             'add_tumor': add_t}
 
 
+def exp_missing(df, feats, target, cat, args):
+    """Sensitivity of the A-versus-B results to the imputation of category B (see the module docstring)."""
+    fa = np.array(feats)
+    grp = {c: list(fa[cat == c]) for c in CATS}
+    A, B = grp['A'], grp['B']
+    b_miss = [f for f in B if df[f].isna().any()]
+    imp = impute_paper(df)
+    nan = imp.copy()
+    nan[B] = df[B]                                                     # B left missing
+    ind = pd.DataFrame({'missing ' + f: df[f].isna().astype(float) for f in b_miss}, index=df.index)
+    data = pd.concat([nan.add_suffix(' [nan]'), imp, ind], axis=1)
+    y = df[target].values
+    complete = np.where(df[B].notna().all(axis=1).values)[0]
+    N = lambda cols: [c + ' [nan]' for c in cols]  # noqa: E731
+    sets = {  # name: (model, columns, rows)
+        'RF A': ('RF', A, None), 'RF B impute': ('RF', B, None), 'RF AB impute': ('RF', A + B, None),
+        'RF B nan': ('RF', N(B), None), 'RF AB nan': ('RF', A + N(B), None),
+        'RF B indicator': ('RF', B + list(ind.columns), None), 'RF AB indicator': ('RF', A + B + list(ind.columns), None),
+        'RF A complete': ('RF', A, complete), 'RF B complete': ('RF', B, complete), 'RF AB complete': ('RF', A + B, complete),
+        'GBDT A': ('GBDT', A, None), 'GBDT B impute': ('GBDT', B, None), 'GBDT AB impute': ('GBDT', A + B, None),
+        'GBDT B nan': ('GBDT', N(B), None), 'GBDT AB nan': ('GBDT', A + N(B), None),
+    }
+
+    is_complete = np.zeros(len(df), bool)
+    is_complete[complete] = True
+    sub_sets = ['RF A', 'RF B impute', 'RF AB impute']   # trained on all cases, evaluated by B-completeness
+
+    def auc_or_nan(yy, pp):
+        return roc_auc_score(yy, pp) if len(set(yy)) == 2 else float('nan')
+
+    def run(seed):
+        v = {}
+        for k, (m, cols, rows) in sets.items():
+            idx = np.arange(len(df)) if rows is None else rows
+            tr, te = train_test_split(idx, test_size=0.25, random_state=seed)
+            X = data[cols].values
+            Xtr, Xte = StandardScaler().fit_transform(X[tr]), StandardScaler().fit_transform(X[te])  # as in the notebook
+            mdl = make_model(m).fit(Xtr, y[tr])
+            p = mdl.predict_proba(Xte)[:, 1]
+            v[k] = auc_or_nan(y[te], p)
+            if k in sub_sets:
+                v[k + ' | test complete'] = auc_or_nan(y[te][is_complete[te]], p[is_complete[te]])
+                v[k + ' | test incomplete'] = auc_or_nan(y[te][~is_complete[te]], p[~is_complete[te]])
+        return seed, v
+
+    runs = dict(Parallel(n_jobs=args.jobs)(delayed(run)(s) for s in range(args.R)))
+    keys = list(runs[min(runs)])
+    auc = {k: np.array([runs[s][k] for s in sorted(runs)]) for k in keys}
+    comps = {  # name: (without, with, n_train, n_test)
+        'RF B|A impute': ('RF A', 'RF AB impute', 205, 69), 'RF B|A nan': ('RF A', 'RF AB nan', 205, 69),
+        'RF B|A indicator': ('RF A', 'RF AB indicator', 205, 69),
+        'RF B|A complete': ('RF A complete', 'RF AB complete', 105, 35),
+        'GBDT B|A impute': ('GBDT A', 'GBDT AB impute', 205, 69), 'GBDT B|A nan': ('GBDT A', 'GBDT AB nan', 205, 69),
+        'RF B-A impute': ('RF A', 'RF B impute', 205, 69), 'RF B-A nan': ('RF A', 'RF B nan', 205, 69),
+        'RF B-A indicator': ('RF A', 'RF B indicator', 205, 69), 'RF B-A complete': ('RF A complete', 'RF B complete', 105, 35),
+        'GBDT B-A impute': ('GBDT A', 'GBDT B impute', 205, 69), 'GBDT B-A nan': ('GBDT A', 'GBDT B nan', 205, 69),
+        'RF nan-impute (B)': ('RF B impute', 'RF B nan', 205, 69), 'RF indicator-impute (B)': ('RF B impute', 'RF B indicator', 205, 69),
+        'RF B-A | test complete': ('RF A | test complete', 'RF B impute | test complete', 205, 69),
+        'RF B-A | test incomplete': ('RF A | test incomplete', 'RF B impute | test incomplete', 205, 69),
+        'RF B|A | test complete': ('RF A | test complete', 'RF AB impute | test complete', 205, 69),
+        'RF B|A | test incomplete': ('RF A | test incomplete', 'RF AB impute | test incomplete', 205, 69),
+    }
+    out = {'n_complete': int(len(complete)), 'n_complete_pos': int(y[complete].sum()), 'b_columns_with_missing': len(b_miss),
+           'auc_mean': {k: float(np.nanmean(x)) for k, x in auc.items()},
+           'auc_lo': {k: float(np.nanpercentile(x, 2.5)) for k, x in auc.items()},
+           'auc_hi': {k: float(np.nanpercentile(x, 97.5)) for k, x in auc.items()}, 'diff': {}}
+    for name, (w0, w1, ntr, nte) in comps.items():
+        d = auc[w1] - auc[w0]
+        d = d[~np.isnan(d)]
+        tt, p = corrected_ttest(d, ntr, nte)
+        out['diff'][name] = {'without': w0, 'with': w1, 'mean': float(d.mean()), 'lo': float(np.percentile(d, 2.5)),
+                             'hi': float(np.percentile(d, 97.5)), 'P_gain': float((d > 0).mean()), 't': tt, 'p': p,
+                             'n_splits': int(len(d))}
+    pd.DataFrame([{'seed': s, 'set': k, 'auc': runs[s][k]} for s in runs for k in keys]).to_csv(
+        OUT / 'missing_raw.csv', index=False)
+    return out
+
+
 def cat_of_name(f, feats, cat):
     return cat[feats.index(f)]
 
@@ -558,7 +642,7 @@ def _json_default(o):
 def main():
     global OUT
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('exp', choices=['reproduce', 'repeated', 'null', 'shapley', 'catrf', 'challenge', 'tumor'])
+    ap.add_argument('exp', choices=['reproduce', 'repeated', 'null', 'shapley', 'catrf', 'challenge', 'tumor', 'missing'])
     ap.add_argument('--data', default=str(DEFAULT_DATA))
     ap.add_argument('--out', default=str(HERE / 'results'))
     ap.add_argument('--R', type=int, default=100)

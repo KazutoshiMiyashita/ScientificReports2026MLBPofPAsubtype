@@ -16,6 +16,7 @@ The paper evaluates the models on one random train/test split (`random_state=42`
 | `results/catrf.json`, `catrf_raw.csv` | The 8 category-wise random forests of the paper with the paper's per-set hyperparameters, 100 splits |
 | `results/challenge.json`, `challenge_raw.csv` | With / without the challenge tests (category B) on every base set, and the role of tumor size; paired differences over the same 100 splits |
 | `results/tumor.json`, `tumor_raw.csv` | Tumor size versus the challenge tests: the five models without tumor size, and Shapley values over five groups (A without tumor size, tumor size, B, C, D) |
+| `results/missing.json`, `missing_raw.csv` | Sensitivity to the imputation of the challenge tests: B imputed, left missing, imputed with missing indicators, and the cases with no missing B value |
 
 ## Results
 
@@ -156,7 +157,22 @@ Pairwise interactions: A'-T -0.078, A'-B -0.124, A'-C -0.023, A'-D -0.093, T-B -
 
 Adding tumor size raises the mean ROC-AUC on all 15 base sets (e.g. A' +0.040 (p = 0.019), B +0.044 (p = 0.003), A'+B+C+D +0.019 (p = 0.094)); adding the 47 challenge-test features to all other features gives +0.017 (p = 0.438).
 
-### 10. Preprocessing
+### 10. Missing values of the challenge tests
+
+35 of the 47 challenge-test features have missing values (14.8% of the cells; mostly the furosemide upright test and the ACTH stimulation test). 140 cases (35 unilateral) have no missing challenge-test value. Random forests, 100 splits:
+
+| B handled as | A alone | B alone | A∪B | A∪B − A [2.5%, 97.5%] | p |
+|---|---|---|---|---|---|
+| imputed (notebook) | 0.876 | 0.823 | 0.884 | +0.007 [-0.078, +0.069] | 0.751 |
+| left missing (native support) | 0.876 | 0.821 | 0.883 | +0.007 [-0.070, +0.071] | 0.757 |
+| imputed + missing indicators | 0.876 | 0.823 | 0.883 | +0.006 [-0.069, +0.066] | 0.769 |
+| complete cases only (n = 140) | 0.876 | 0.889 | 0.897 | +0.021 [-0.084, +0.144] | 0.553 |
+
+- How the missing values are handled makes no difference (the same holds for GBDT, which handles missing values natively: A∪B − A +0.000, p = 0.986).
+- In the cases with all challenge tests, B alone (0.889) is on a par with A alone (0.876; p = 0.781). The all-case forest trained on B is weaker on the test cases with a missing B value (0.793) than on those without (0.858); for A the two are 0.870 and 0.882. B falls behind A mainly because some tests were not done.
+- Adding B to A adds little in every variant: categories A and B carry overlapping information about the subtype.
+
+### 11. Preprocessing
 
 Fitting the imputation and the scaler on the training split only (`fixed`) gives nearly the same results: random-forest ROC-AUC mean 0.887 (paper preprocessing 0.882), B ranked 1st for the random forest in 92%, Shapley values A 0.152, B 0.122, C 0.023, D 0.090.
 
@@ -164,6 +180,7 @@ Fitting the imputation and the scaler on the training split only (`fixed`) gives
 
 - The hyperparameters are those tuned on the training part of the original split and are kept fixed (no nested cross-validation).
 - The 100 splits overlap, so the 2.5–97.5% ranges describe the variation over splits, not confidence intervals.
+- The p-values of the with/without comparisons are not corrected for multiple comparisons.
 - Single centre; no external validation.
 
 ## Reproducing
@@ -178,6 +195,7 @@ python validate.py shapley --R 100
 python validate.py catrf --R 100
 python validate.py challenge --R 100
 python validate.py tumor --R 100
+python validate.py missing --R 100
 ```
 
 On an 8-core laptop `repeated` takes about 4 minutes and `shapley` about 5 minutes.
