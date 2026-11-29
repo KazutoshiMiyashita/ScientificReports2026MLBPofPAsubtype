@@ -4,6 +4,8 @@ Code and data for
 
 > Mizutani Y, Miyashita K, Nakamura T, Nagase J, et al. Machine learning-based prediction of primary aldosteronism subtype using comprehensive clinical features. *Scientific Reports* **16**, 10071 (2026). https://doi.org/10.1038/s41598-026-41005-4
 
+The code and data as released with the paper are kept under the tag [`paper-scirep-2026`](https://github.com/KazutoshiMiyashita/ScientificReports2026MLBPofPAsubtype/tree/paper-scirep-2026) (commit `4abb310`, 7 March 2026). This README, `requirements.txt` and `additional_validation/` were added later and are not part of the paper.
+
 ## Contents
 
 | Path | What it is |
