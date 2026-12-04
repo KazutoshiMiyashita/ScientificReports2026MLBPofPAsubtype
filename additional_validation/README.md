@@ -131,7 +131,7 @@ B alone: 0.823. Adding B helps when category A is absent, but not when A is pres
 
 ### 9. Tumor size versus the challenge tests
 
-Tumor size is a single feature of category A (100 of 274 patients have 0: 96 of 195 bPA and 4 of 79 uPA). The challenge tests are 47 features measured during hospitalization; 49% of patients have at least one missing value among them, imputed with age-quartile x sex group means.
+Tumor size is a single feature of category A (100 of 274 patients have 0: 96 of 195 bPA and 4 of 79 uPA). A value of 0 means that no tumor was detected on CT; tumors of 5 mm or smaller are usually not visible on CT, so a small tumor may still be present. The challenge tests are 47 features measured during hospitalization; 49% of patients have at least one missing value among them, imputed with age-quartile x sex group means.
 
 **The five models without tumor size** (same 100 splits as section 2; p from the corrected resampled t-test):
 
