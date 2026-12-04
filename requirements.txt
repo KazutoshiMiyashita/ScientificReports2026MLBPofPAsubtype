@@ -1,0 +1,10 @@
+# Versions used to reproduce the paper's numbers with additional_validation/validate.py (Python 3.11)
+scikit-learn==1.5.0
+lightgbm==4.4.0
+numpy==2.0.2
+pandas==3.1.1
+scipy==1.17.1
+joblib==1.6.0
+# Needed only for the figures in the notebook
+matplotlib
+seaborn
